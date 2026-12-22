@@ -92,36 +92,75 @@ $("pick").onclick=async()=>{
       return say("PowerPoint ini belum mendukung fitur ambil gambar. Pakai Upload file.");
     await PowerPoint.run(async c=>{
       const sel=c.presentation.getSelectedShapes();
-      sel.load("items/left,items/top,items/width,items/height");
+      sel.load("items/id,items/left,items/top,items/width,items/height");
+      const slides=c.presentation.getSelectedSlides();
+      slides.load("items");
       await c.sync();
       if(sel.items.length!==1) return say("Klik satu gambar di slide, lalu coba lagi.");
       const s=sel.items[0];
       const png=s.getImageAsBase64({width:Math.min(2500,Math.round(s.width*4))});
       await c.sync();
-      load("data:image/png;base64,"+png.value,{left:s.left,top:s.top,width:s.width});
+      load("data:image/png;base64,"+png.value,{left:s.left,top:s.top,width:s.width,height:s.height,id:s.id,slide:slides.items[0].id});
     });
   }catch(err){say("Gagal mengambil gambar: "+err.message);}
 };
 
+const insertPng=opt=>new Promise((ok,fail)=>
+  Office.context.document.setSelectedDataAsync(cv.toDataURL("image/png").split(",")[1],opt,r=>
+    r.status===Office.AsyncResultStatus.Succeeded?ok():fail(new Error(r.error.message))));
+
+const shapesOn=async(c,slide)=>{
+  const list=c.presentation.slides.getItem(slide).shapes;
+  list.load("items/id"); await c.sync();
+  return list.items;
+};
+
 $("insert").onclick=async()=>{
+  const old=box;
+  $("insert").disabled=true;
   try{
-    // lepas seleksi supaya gambar asli tidak tertimpa
-    if(Office.context.requirements.isSetSupported("PowerPointApi","1.5")){
+    const req=Office.context.requirements;
+    let before=[], z=null;
+    if(old){
       await PowerPoint.run(async c=>{
-        const slides=c.presentation.getSelectedSlides();
-        slides.load("items");
+        // pindah ke slide asal dan lepas seleksi supaya penyisipan tidak mengisi shape yang terpilih
+        c.presentation.setSelectedSlides([old.slide]);
         await c.sync();
-        c.presentation.setSelectedSlides([slides.items[0].id]);
-        await c.sync();
+        const list=await shapesOn(c,old.slide);
+        before=list.map(x=>x.id);
+        const target=list.find(x=>x.id===old.id);
+        if(!target) throw new Error("Gambar asli tidak ditemukan. Ambil lagi dari slide.");
+        if(req.isSetSupported("PowerPointApi","1.8")){
+          target.load("zOrderPosition"); await c.sync();
+          z=target.zOrderPosition;
+        }
       });
     }
     const opt={coercionType:Office.CoercionType.Image};
-    if(box) Object.assign(opt,{imageLeft:box.left,imageTop:box.top,imageWidth:box.width});
-    Office.context.document.setSelectedDataAsync(cv.toDataURL("image/png").split(",")[1],opt,r=>
-      say(r.status===Office.AsyncResultStatus.Succeeded
-        ?"Gambar dimasukkan ke slide."
-        :"Gagal memasukkan: "+r.error.message));
-  }catch(err){say("Gagal memasukkan: "+err.message);}
+    if(old) Object.assign(opt,{imageLeft:old.left,imageTop:old.top,imageWidth:old.width,imageHeight:old.height});
+    await insertPng(opt);
+    if(!old) return say("Gambar dimasukkan ke slide.");
+    await PowerPoint.run(async c=>{
+      const list=await shapesOn(c,old.slide);
+      const added=list.filter(x=>!before.includes(x.id));
+      // gambar asli hanya dihapus kalau hasil baru benar-benar ada
+      if(added.length!==1) return say("Hasil sudah masuk, tapi gambar asli tidak dihapus. Hapus manual.");
+      list.find(x=>x.id===old.id).delete();
+      await c.sync();
+      if(z!==null){
+        const n=added[0];
+        for(let i=0;i<list.length;i++){
+          n.load("zOrderPosition"); await c.sync();
+          if(n.zOrderPosition<=z) break;
+          n.setZOrder("SendBackward");
+        }
+        await c.sync();
+      }
+      box=null; img=null; cv.style.display="none"; $("empty").hidden=false;
+      say("Gambar asli sudah diganti.");
+    });
+  }catch(err){say("Gagal: "+err.message);}
+  finally{$("insert").disabled=!img;}
 };
 Office.onReady();
 </script></body></html>
